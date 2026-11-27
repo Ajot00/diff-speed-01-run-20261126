@@ -51,14 +51,24 @@ function lineCount(parts) {
  */
 function intern(parts, count, ids, map) {
   const last = parts.length - 1;
+  let lastPart = null;
+  let lastId = 0;
   for (let i = 0; i < count; i++) {
     const part = parts[i];
-    let base = map.get(part);
-    if (base === undefined) {
-      base = map.size;
-      map.set(part, base);
+    let id;
+    if (i < last && part === lastPart) {
+      id = lastId;
+    } else {
+      let base = map.get(part);
+      if (base === undefined) {
+        base = map.size;
+        map.set(part, base);
+      }
+      id = (base << 1) + (i < last ? 0 : 1);
+      lastPart = part;
+      lastId = id;
     }
-    ids[i] = (base << 1) + (i < last ? 0 : 1);
+    ids[i] = id;
   }
 }
 
@@ -76,59 +86,95 @@ function myersForward(A, B) {
   const n = A.length;
   const m = B.length;
   const trace = [];
-  // d = 0: the path from (-1, -1) along diagonal 0, snaking as far as it can.
+  // The trace stores z = x + 1 (the old lines consumed): a valid z is >= 0, so
+  // the deletion's two guards (a path exists, an old line is left) are one
+  // unsigned compare, (zp >>> 0) < n, since NEG >>> 0 is enormous. The snake
+  // walks z/w = y + 1 directly, with no +1 per step. The backtrack converts
+  // back (x = z - 1) once per depth, where it costs nothing.
   let v = new Int32Array(1);
-  let x = -1;
-  let y = -1;
-  while (x + 1 < n && y + 1 < m && A[x + 1] === B[y + 1]) {
-    x++;
-    y++;
+  let z = 0;
+  let w = 0;
+  while (z < n && w < m && A[z] === B[w]) {
+    z++;
+    w++;
   }
-  v[0] = x;
+  v[0] = z;
   trace[0] = v;
-  if (x + 1 >= n && y + 1 >= m) return { trace, dEnd: 0, kEnd: 0 };
+  if (z >= n && w >= m) return { trace, dEnd: 0, kEnd: 0 };
   for (let d = 1; d <= n + m; d++) {
     const prev = trace[d - 1];
     const cur = new Int32Array(2 * d + 1);
-    const off = d - 1;
-    for (let k = -d; k <= d; k += 2) {
-      // The deletion candidate (from diagonal k-1) and the insertion candidate
-      // (from diagonal k+1), each only when the reference allows that move:
-      // a deletion needs an old line left; an insertion needs the new line
-      // it lands on to exist (x - k < m, where x is the insertion's old line).
+    const last = 2 * d;
+    // Edge k = -d (j = 0): insertion only, from prev[0]. The insertion lands
+    // at w = zp + d (y + 1); it is valid when a path exists and w <= m.
+    let zp = prev[0];
+    if (zp >= 0 && zp + d <= m) {
+      z = zp;
+      w = z + d;
+      while (z < n && w < m && A[z] === B[w]) {
+        z++;
+        w++;
+      }
+      cur[0] = z;
+      if (z >= n && w >= m) {
+        trace[d] = cur;
+        return { trace, dEnd: d, kEnd: -d };
+      }
+    } else {
+      cur[0] = NEG;
+    }
+    // Interior diagonals j = 2..2d-2: deletion from prev[j-2], insertion from prev[j].
+    for (let j = 2; j < last; j += 2) {
+      const k = j - d;
       let byDel = -2;
       let byIns = -2;
-      if (k > -d) {
-        const xp = prev[k - 1 + off];
-        if (xp !== NEG && xp + 1 < n) byDel = xp + 1;
-      }
-      if (k < d) {
-        const xp = prev[k + 1 + off];
-        if (xp !== NEG && xp - k < m) byIns = xp;
-      }
-      if (byDel === -2 && byIns === -2) {
-        cur[k + d] = NEG;
+      zp = prev[j - 2];
+      if ((zp >>> 0) < n) byDel = zp + 1;
+      zp = prev[j];
+      if (zp >= 0 && zp - k <= m) byIns = zp;
+      // The deletion when both reach the same point into the old text. A valid
+      // z is >= 0, so z < 0 means both candidates were invalid.
+      z = byDel >= byIns ? byDel : byIns;
+      if (z < 0) {
+        cur[j] = NEG;
         continue;
       }
-      // The deletion when both reach the same point into the old text.
-      x = byDel >= byIns ? byDel : byIns;
-      y = x - k;
-      while (x + 1 < n && y + 1 < m && A[x + 1] === B[y + 1]) {
-        x++;
-        y++;
+      w = z - k;
+      while (z < n && w < m && A[z] === B[w]) {
+        z++;
+        w++;
       }
-      cur[k + d] = x;
-      if (x + 1 >= n && y + 1 >= m) {
+      cur[j] = z;
+      if (z >= n && w >= m) {
         trace[d] = cur;
         return { trace, dEnd: d, kEnd: k };
       }
+    }
+    // Edge k = +d (j = 2d): deletion only, from prev[2d-2].
+    zp = prev[last - 2];
+    if ((zp >>> 0) < n) {
+      z = zp + 1;
+      w = z - d;
+      while (z < n && w < m && A[z] === B[w]) {
+        z++;
+        w++;
+      }
+      cur[last] = z;
+      if (z >= n && w >= m) {
+        trace[d] = cur;
+        return { trace, dEnd: d, kEnd: d };
+      }
+    } else {
+      cur[last] = NEG;
     }
     trace[d] = cur;
   }
   throw new Error('makefun-diff: the search ended without reaching both ends');
 }
 
-/** The backtrack: from the end point, undo one edit depth at a time. */
+/** The backtrack: from the end point, undo one edit depth at a time. The trace
+ *  stores z = x + 1, so each depth's point is read as x = z - 1; the decisions
+ *  are recomputed from V[d-1] exactly as the forward pass made them. */
 function myersBacktrack(trace, dEnd, kEnd, n, m) {
   const rk = [];
   const rc = [];
@@ -146,26 +192,30 @@ function myersBacktrack(trace, dEnd, kEnd, n, m) {
   for (let d = dEnd; d > 0; d--) {
     const prev = trace[d - 1];
     const off = d - 1;
+    // Candidates in z = x + 1: deletion from prev[k-1] (z + 1), insertion from
+    // prev[k+1] (z as-is). A candidate is valid when its z is a real point
+    // (not NEG) and it stays inside its text; the deletion-preferred tie-break
+    // is the same comparison the forward pass made.
     let byDel = -2;
     let byIns = -2;
     if (k > -d) {
-      const xp = prev[k - 1 + off];
-      if (xp !== NEG && xp + 1 < n) byDel = xp + 1;
+      const zp = prev[k - 1 + off];
+      if (zp !== NEG && zp < n) byDel = zp + 1;
     }
     if (k < d) {
-      const xp = prev[k + 1 + off];
-      if (xp !== NEG && xp - k < m) byIns = xp;
+      const zp = prev[k + 1 + off];
+      if (zp !== NEG && zp - k <= m) byIns = zp;
     }
     let xe;
     let ye;
     let del;
     if (byDel >= byIns) {
       del = true;
-      xe = byDel;
+      xe = byDel - 1;
       ye = xe - k;
     } else {
       del = false;
-      xe = byIns;
+      xe = byIns - 1;
       ye = xe - k;
     }
     push(KEEP, x - xe);
